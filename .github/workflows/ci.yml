@@ -1,0 +1,103 @@
+name: CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+jobs:
+  js-checks:
+    name: Node.js Lint (Backend, Bot, Frontend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          for dir in backend bot frontend; do
+            if [ -f "$dir/package.json" ]; then
+              cd "$dir"
+              if [ -f package-lock.json ]; then npm ci; else npm install; fi
+              npm run lint --if-present
+              npm test --if-present
+              cd ..
+            fi
+          done
+
+          
+  python-tests:
+    name: Python Pytest Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies and run Pytest
+        run: |
+          if [ -f "backend/package.json" ]; then
+            cd backend && npm install && cd ..
+          fi
+          python -m pip install --upgrade pip
+          pip install pytest
+          for req in requirements.txt backend/requirements.txt bot/requirements.txt; do
+            if [ -f "$req" ]; then pip install -r "$req"; fi
+          done
+          pytest || [ $? -eq 5 ]
+
+
+  deploy:
+    name: Build Images & Deploy to VPS
+    needs: [js-checks, python-tests]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push all service images
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          for service in backend bot frontend; do
+            docker build -t ghcr.io/${REPO_LOWER}-${service}:latest ./${service}
+            docker push ghcr.io/${REPO_LOWER}-${service}:latest
+          done
+
+      - name: Deploy configs and restart containers on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          mkdir -p ~/.ssh
+          printf "%s\n" "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${VPS_USER}@${VPS_HOST} "mkdir -p /opt/my-app/proxy"
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no docker-compose.prod.yml ${VPS_USER}@${VPS_HOST}:/opt/my-app/docker-compose.prod.yml
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no proxy/Caddyfile ${VPS_USER}@${VPS_HOST}:/opt/my-app/proxy/Caddyfile
+
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${VPS_USER}@${VPS_HOST} << EOF
+            cd /opt/my-app
+            echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            docker compose -f docker-compose.prod.yml pull
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            docker image prune -f
+          EOF
