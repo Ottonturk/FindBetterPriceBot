@@ -35,6 +35,10 @@ app.get('/api/v1/stats', async (req, res) => {
     return res.status(403).json({ error: 'Доступ запрещен' });
   }
 
+  if (!pool) {
+    return res.json({ totalUsers: 0, clicksByMarketplace: [] });
+  }
+
   const usersRes = await pool.query('SELECT COUNT(*)::int AS count FROM users');
   const clicksRes = await pool.query(
     'SELECT marketplace, COUNT(*)::int AS clicks FROM partner_clicks GROUP BY marketplace'

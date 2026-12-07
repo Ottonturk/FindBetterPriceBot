@@ -31,20 +31,22 @@ export async function rateLimiter(req, res, next) {
     return res.status(429).json({ error: 'Слишком много запросов. Подождите минуту.' });
   }
 
-  try {
-    const { rows } = await pool.query(
-      `INSERT INTO user_daily_usage (telegram_id, usage_date, requests_count)
-       VALUES ($1, CURRENT_DATE, 1)
-       ON CONFLICT (telegram_id, usage_date)
-       DO UPDATE SET requests_count = user_daily_usage.requests_count + 1
-       RETURNING requests_count`,
-      [userId]
-    );
-    if (rows[0].requests_count > 40) {
-      return res.status(429).json({ error: 'Дневной лимит поиска исчерпан (40/день).' });
+  if (pool) {
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO user_daily_usage (telegram_id, usage_date, requests_count)
+         VALUES ($1, CURRENT_DATE, 1)
+         ON CONFLICT (telegram_id, usage_date)
+         DO UPDATE SET requests_count = user_daily_usage.requests_count + 1
+         RETURNING requests_count`,
+        [userId]
+      );
+      if (rows[0].requests_count > 40) {
+        return res.status(429).json({ error: 'Дневной лимит поиска исчерпан (40/день).' });
+      }
+    } catch (err) {
+      console.error('RateLimiter DB error:', err.message);
     }
-  } catch (err) {
-    console.error('RateLimiter DB error:', err.message);
   }
 
   next();

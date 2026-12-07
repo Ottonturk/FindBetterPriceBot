@@ -19,10 +19,13 @@ router.post('/', rateLimiter, async (req, res) => {
   const cleanQuery = String(query).trim().toLowerCase();
   const cacheKey = `search:v1:${cleanQuery}`;
 
-  pool.query(
-    `INSERT INTO users (telegram_id) VALUES ($1) ON CONFLICT (telegram_id) DO NOTHING`,
-    [userId]
-  ).catch(() => {});
+  if (pool) {
+    pool
+      .query(`INSERT INTO users (telegram_id) VALUES ($1) ON CONFLICT (telegram_id) DO NOTHING`, [
+        userId,
+      ])
+      .catch(() => {});
+  }
 
   try {
     let rawProducts = null;

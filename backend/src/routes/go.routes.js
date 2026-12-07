@@ -12,11 +12,15 @@ router.get('/:token', async (req, res) => {
     }
     const payload = JSON.parse(raw);
 
-    pool.query(
-      `INSERT INTO partner_clicks (telegram_id, marketplace, external_id, product_title, price_rub)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [payload.telegramId, payload.marketplace, payload.externalId, payload.title, payload.priceRub]
-    ).catch((e) => console.error('Click log error:', e.message));
+    if (pool) {
+      pool
+        .query(
+          `INSERT INTO partner_clicks (telegram_id, marketplace, external_id, product_title, price_rub)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [payload.telegramId, payload.marketplace, payload.externalId, payload.title, payload.priceRub]
+        )
+        .catch((e) => console.error('Click log error:', e.message));
+    }
 
     return res.redirect(302, payload.affiliateUrl);
   } catch (err) {
