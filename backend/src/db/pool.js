@@ -1,11 +1,14 @@
 import pg from 'pg';
 const { Pool } = pg;
 
-export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+const dbUrl = process.env.DATABASE_URL;
+export const pool = dbUrl ? new Pool({ connectionString: dbUrl }) : null;
 
 export async function initDb() {
+  if (!pool) {
+    console.warn('DATABASE_URL is empty — running without PostgreSQL');
+    return;
+  }
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       telegram_id BIGINT PRIMARY KEY,
@@ -38,6 +41,7 @@ export async function initDb() {
 }
 
 export async function checkDb() {
+  if (!pool) return false;
   const res = await pool.query('SELECT 1 AS ok');
   return res.rows[0]?.ok === 1;
 }
