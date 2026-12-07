@@ -13,6 +13,7 @@ function signRequest(params, appSecret) {
 }
 
 function getMockProducts(query) {
+  const searchUrl = 'https://aliexpress.ru' + encodeURIComponent(query);
   return [
     {
       externalId: 'ali_1005001',
