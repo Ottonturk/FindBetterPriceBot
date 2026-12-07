@@ -2,6 +2,9 @@
     handle /api/* {
         reverse_proxy backend:3000
     }
+    handle /go/* {
+        reverse_proxy backend:3000
+    }
     handle {
         reverse_proxy frontend:80
     }
