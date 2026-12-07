@@ -1,0 +1,43 @@
+import pg from 'pg';
+const { Pool } = pg;
+
+export const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+});
+
+export async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      telegram_id BIGINT PRIMARY KEY,
+      username VARCHAR(255),
+      default_sort VARCHAR(32) DEFAULT 'smart_score',
+      only_official BOOLEAN DEFAULT FALSE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS partner_clicks (
+      id SERIAL PRIMARY KEY,
+      telegram_id BIGINT,
+      marketplace VARCHAR(32) NOT NULL,
+      external_id VARCHAR(128) NOT NULL,
+      product_title TEXT,
+      price_rub NUMERIC(12, 2),
+      clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS user_daily_usage (
+      telegram_id BIGINT NOT NULL,
+      usage_date DATE NOT NULL DEFAULT CURRENT_DATE,
+      requests_count INT NOT NULL DEFAULT 1,
+      PRIMARY KEY (telegram_id, usage_date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_partner_clicks_marketplace ON partner_clicks(marketplace);
+    CREATE INDEX IF NOT EXISTS idx_partner_clicks_clicked_at ON partner_clicks(clicked_at);
+  `);
+}
+
+export async function checkDb() {
+  const res = await pool.query('SELECT 1 AS ok');
+  return res.rows[0]?.ok === 1;
+}

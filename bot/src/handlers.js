@@ -1,308 +1,200 @@
-import { backendClient } from './backendClient.js';
-import {
-  airportResultKeyboard,
-  backToMainKeyboard,
-  buildCabinetKeyboard,
-  flightSummaryResultKeyboard,
-  nearbyCountResultKeyboard,
-  usageKeyboard
-} from './keyboards.js';
+import { searchProducts, getHealth, getAdminStats } from './backendClient.js';
+import { buildSearchKeyboard } from './keyboards.js';
 
-export function formatApiError(err, notFoundText) {
-  if (err.status === 404) return notFoundText;
-  if (err.status === 429) return '⏳ ' + (err.details || 'Превышен лимит запросов. Попробуйте позже.');
-  if (err.status === 403) return 'У нас пока что нет доступа сюда. Но скоро будет :)';
-  if (err.status === 402) return 'Исчерпан лимит кредитов Flightradar24 API.';
-  if (err.status === 400) return 'Некорректный параметр запроса: ' + (err.details || err.message);
-  return 'Ошибка API (' + (err.status || 500) + '): ' + err.message;
+const SORT_NAMES = {
+  smart_score: '🔥 Оптимальный выбор',
+  price_asc: '💰 Сначала дешевле',
+  rating_desc: '⭐ По высокому рейтингу',
+  reviews_desc: '💬 По количеству отзывов',
+  newest: '🆕 Новинки',
+};
+
+function escapeHtml(text = '') {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
-export async function sendAirportLight(ctx, code) {
-  const userId = ctx.from?.id || null;
+function formatProductList(data, sessionState) {
+  const { query, page, totalPages, totalItems, items } = data;
+  const sortLabel = SORT_NAMES[sessionState.sortBy] || SORT_NAMES.smart_score;
+
+  if (!items || items.length === 0) {
+    return (
+      `🔍 По запросу <b>«${escapeHtml(query)}»</b> ничего не найдено.\n` +
+      `Попробуйте изменить запрос или отключить фильтр «Только официальные».`
+    );
+  }
+
+  const lines = [
+    `🛒 <b>Результаты по запросу:</b> «${escapeHtml(query)}»`,
+    `📊 Сортировка: ${sortLabel} | Найдено: <b>${totalItems}</b>`,
+    '',
+  ];
+
+  items.forEach((item, index) => {
+    const num = (page - 1) * 4 + index + 1;
+    const badge = item.isOfficialStore ? ' ✅ <i>Official</i>' : '';
+    const price = Number(item.priceRub).toLocaleString('ru-RU');
+    lines.push(
+      `<b>${num}. ${escapeHtml(item.title)}</b>\n` +
+        `💵 <b>${price} ₽</b> | ⭐ ${item.rating.toFixed(1)} (${item.reviewsCount} отз.)\n` +
+        `🏪 ${escapeHtml(item.sellerName)}${badge} • [AliExpress]\n` +
+        `👉 <a href="${item.redirectUrl}">Перейти к товару</a>\n`
+    );
+  });
+
+  lines.push(`<i>Страница ${page} из ${totalPages}</i>`);
+  return lines.join('\n');
+}
+
+async function sendMediaPreview(ctx, items) {
+  const withPhotos = items.filter((i) => i.imageUrl).slice(0, 3);
+  if (withPhotos.length === 0) return;
+
   try {
-    const a = await backendClient.getAirport(code, userId);
-    const lookupCode = a.icao || a.iata || code.toUpperCase();
+    const media = withPhotos.map((item, idx) => ({
+      type: 'photo',
+      media: item.imageUrl,
+      caption:
+        idx === 0
+          ? `📸 Топ-${withPhotos.length} товаров на странице:\n1. ${item.title.slice(0, 80)} — ${Number(item.priceRub).toLocaleString('ru-RU')} ₽`
+          : `${idx + 1}. ${item.title.slice(0, 80)} — ${Number(item.priceRub).toLocaleString('ru-RU')} ₽`,
+    }));
+    await ctx.replyWithMediaGroup(media);
+  } catch (err) {
+    // Если внешняя картинка маркетплейса временно недоступна для Telegram, не ломаем выдачу списка
+    console.warn('MediaGroup preview skipped:', err.message);
+  }
+}
+
+export async function handleStart(ctx) {
+  let statusLine = '';
+  try {
+    const health = await getHealth(ctx.from.id);
+    statusLine = `\n\n<i>Статус системы: Backend ${health.status} | БД: ${health.db ? 'OK' : 'ошибка'} | Кэш: ${health.redis ? 'OK' : 'ошибка'}</i>`;
+  } catch {
+    statusLine = '\n\n<i>⚠️ Сервер поиска временно недоступен</i>';
+  }
+
+  await ctx.reply(
+    `👋 Привет! Я <b>@FindBetterPrice_bot</b> — помогу найти лучшие цены и проверенных продавцов на маркетплейсах (сейчас подключен <b>AliExpress</b>).\n\n` +
+      `🔎 <b>Просто напишите название товара</b>, который хотите найти (например: <code>беспроводные наушники</code> или <code>механическая клавиатура</code>).` +
+      statusLine,
+    { parse_mode: 'HTML' }
+  );
+}
+
+export async function handleStats(ctx) {
+  try {
+    const stats = await getAdminStats(ctx.from.id);
+    const clicksText =
+      stats.clicksByMarketplace.length > 0
+        ? stats.clicksByMarketplace.map((c) => `• ${c.marketplace}: <b>${c.clicks}</b>`).join('\n')
+        : '• Пока нет переходов';
+
     await ctx.reply(
-      '🏢 Аэропорт: ' + a.name + '\nIATA: ' + (a.iata || '—') + ' | ICAO: ' + (a.icao || '—'),
-      { reply_markup: airportResultKeyboard(lookupCode, false, false) }
+      `📈 <b>Статистика @FindBetterPrice_bot</b>\n\n` +
+        `👥 Всего пользователей: <b>${stats.totalUsers}</b>\n` +
+        `🖱 Переходы по партнерским ссылкам:\n${clicksText}`,
+      { parse_mode: 'HTML' }
     );
   } catch (err) {
-    await ctx.reply(formatApiError(err, 'Аэропорт «' + code.toUpperCase() + '» не найден.'), {
-      reply_markup: backToMainKeyboard
-    });
+    await ctx.reply(`⛔ ${err.message}`);
   }
 }
 
-export async function sendAirportFull(ctx, code) {
-  const userId = ctx.from?.id || null;
-  try {
-    const a = await backendClient.getAirportFull(code, userId);
-    const text = [
-      '🏢 Аэропорт: ' + a.name + ' (' + (a.iata || '—') + ' / ' + (a.icao || '—') + ')',
-      'Город / Страна: ' + (a.city || '—') + ', ' + (a.country || '—'),
-      'Координаты: ' + a.lat + ', ' + a.lon + ' (высота ' + (a.elevationFeet ?? '—') + ' ft)',
-      'Часовой пояс: ' + (a.timezone || '—') + ' | ВПП: ' + a.runwaysCount
-    ].join('\n');
-    await ctx.reply(text, { reply_markup: airportResultKeyboard(code.toUpperCase(), true, false) });
-  } catch (err) {
-    await ctx.reply(formatApiError(err, 'Аэропорт «' + code.toUpperCase() + '» не найден.'), {
-      reply_markup: backToMainKeyboard
-    });
-  }
-}
+export async function handleTextSearch(ctx) {
+  const query = ctx.message?.text?.trim();
+  if (!query || query.startsWith('/')) return;
 
-export async function sendAirline(ctx, icao) {
-  const userId = ctx.from?.id || null;
-  try {
-    const airline = await backendClient.getAirline(icao, userId);
-    await ctx.reply(
-      '🛫 Авиакомпания: ' + airline.name + '\nIATA: ' + (airline.iata || '—') + ' | ICAO: ' + (airline.icao || '—'),
-      { reply_markup: backToMainKeyboard }
-    );
-  } catch (err) {
-    await ctx.reply(formatApiError(err, 'Авиакомпания «' + icao.toUpperCase() + '» не найдена.'), {
-      reply_markup: backToMainKeyboard
-    });
-  }
-}
+  ctx.session.query = query;
+  ctx.session.page = 1;
 
-export async function sendFlightSummary(ctx, flight) {
-  const cleanFlight = flight.toUpperCase();
-  const userId = ctx.from?.id || null;
+  const waitMsg = await ctx.reply('🔎 Ищу лучшие предложения на AliExpress...');
+
   try {
-    const res = await backendClient.getFlightSummary({ flights: cleanFlight }, userId);
-    if (!res.summaries || !res.summaries.length) {
-      return ctx.reply('Сводка по рейсу ' + cleanFlight + ' за последние 3 дня не найдена.', {
-        reply_markup: backToMainKeyboard
-      });
+    const data = await searchProducts(ctx.from.id, {
+      query: ctx.session.query,
+      sortBy: ctx.session.sortBy,
+      onlyOfficial: ctx.session.onlyOfficial,
+      page: 1,
+      pageSize: 4,
+    });
+
+    await ctx.api.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
+
+    if (data.items.length > 0) {
+      await sendMediaPreview(ctx, data.items);
     }
-    const first = res.summaries.at(0);
-    const favCode =
-      first.flight && first.flight !== 'N/A'
-        ? first.flight
-        : first.callsign && first.callsign !== 'N/A'
-          ? first.callsign
-          : cleanFlight;
 
-    const lines = res.summaries.map(
-      (s) =>
-        '✈️ ' + s.flight + ' (' + s.callsign + ', борт ' + s.aircraftType + ' ' + s.registration + '):\n' +
-        'Маршрут: ' + s.originIcao + ' ➔ ' + s.destinationIcao + '\n' +
-        'Вылет (UTC): ' + (s.takeoffUtc || '—') + '\n' +
-        'ID рейса: ' + s.fr24Id
-    );
-    await ctx.reply('Найдено рейсов (' + res.count + '):\n\n' + lines.join('\n\n'), {
-      reply_markup: flightSummaryResultKeyboard(favCode, first.fr24Id, first.destinationIcao, false)
+    const text = formatProductList(data, ctx.session);
+    const keyboard = buildSearchKeyboard({
+      page: data.page,
+      totalPages: data.totalPages,
+      sortBy: ctx.session.sortBy,
+      onlyOfficial: ctx.session.onlyOfficial,
+    });
+
+    await ctx.reply(text, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
     });
   } catch (err) {
-    await ctx.reply(formatApiError(err, 'Рейс «' + cleanFlight + '» не найден.'), {
-      reply_markup: backToMainKeyboard
-    });
+    await ctx.api.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
+    await ctx.reply(`⚠️ ${err.message}`);
   }
 }
 
-export async function sendLiveByFlight(ctx, flight) {
-  const cleanFlight = flight.toUpperCase();
-  const userId = ctx.from?.id || null;
-  try {
-    const res = await backendClient.getLiveFlights({ flights: cleanFlight }, userId);
-    if (!res.flights || !res.flights.length) {
-      return ctx.reply('Рейс ' + cleanFlight + ' сейчас не в воздухе или не найден.', {
-        reply_markup: backToMainKeyboard
-      });
-    }
-    const first = res.flights.at(0);
-    const lines = res.flights.map(
-      (f) =>
-        '📡 ' + f.callsign + ' (ID: ' + f.id + ')\n' +
-        'Высота: ' + f.altitudeMeters + ' м | Скорость: ' + f.speedKmh + ' км/ч | Курс: ' + f.track + '°\n' +
-        'Координаты: [' + f.lat + ', ' + f.lon + ']'
-    );
-    await ctx.reply('Активные борты (' + res.count + '):\n\n' + lines.join('\n\n'), {
-      reply_markup: flightSummaryResultKeyboard(cleanFlight, first.id, null, false)
-    });
-  } catch (err) {
-    await ctx.reply(formatApiError(err, 'Рейс «' + cleanFlight + '» не найден.'), {
-      reply_markup: backToMainKeyboard
+export async function handleCallback(ctx) {
+  const action = ctx.callbackQuery?.data;
+  if (!action || action === 'noop') {
+    return ctx.answerCallbackQuery();
+  }
+
+  if (!ctx.session.query) {
+    return ctx.answerCallbackQuery({
+      text: 'Сессия устарела. Введите название товара заново.',
+      show_alert: true,
     });
   }
-}
 
-export async function sendLiveByBounds(ctx, bounds) {
-  const userId = ctx.from?.id || null;
-  try {
-    const res = await backendClient.getLiveFlights({ bounds, limit: 5 }, userId);
-    if (!res.flights || !res.flights.length) {
-      return ctx.reply('В заданной зоне активных бортов не найдено.', {
-        reply_markup: backToMainKeyboard
-      });
-    }
-    const lines = res.flights.map(
-      (f) => '• ' + f.callsign + ' (' + f.id + '): ' + f.altitudeMeters + ' м, ' + f.speedKmh + ' км/ч, [' + f.lat + ', ' + f.lon + ']'
-    );
-    await ctx.reply('Первые ' + res.count + ' бортов в зоне:\n' + lines.join('\n'), {
-      reply_markup: backToMainKeyboard
-    });
-  } catch (err) {
-    await ctx.reply(formatApiError(err, 'Данные по координатам не найдены.'), {
-      reply_markup: backToMainKeyboard
-    });
-  }
-}
-
-export async function sendLiveCount(ctx, bounds) {
-  const userId = ctx.from?.id || null;
-  try {
-    const res = await backendClient.getLiveCount({ bounds }, userId);
-    await ctx.reply('🌍 Количество бортов в заданной зоне: ' + res.recordCount, {
-      reply_markup: nearbyCountResultKeyboard(bounds)
-    });
-  } catch (err) {
-    await ctx.reply(formatApiError(err, 'Данные по координатам не найдены.'), {
-      reply_markup: backToMainKeyboard
-    });
-  }
-}
-
-export async function sendFlightTrack(ctx, flightId) {
-  const userId = ctx.from?.id || null;
-  try {
-    const t = await backendClient.getFlightTrack(flightId, userId);
-    const pos = t.lastPosition
-      ? 'Последняя точка (' + t.lastPosition.timestamp + '): [' + t.lastPosition.lat + ', ' + t.lastPosition.lon + '], высота ' + t.lastPosition.altitudeMeters + ' м, скорость ' + t.lastPosition.speedKmh + ' км/ч'
-      : 'Координаты трека отсутствуют';
-    await ctx.reply('🗺 Трек рейса ' + t.fr24Id + ':\nВсего точек: ' + t.pointsCount + '\n' + pos, {
-      reply_markup: backToMainKeyboard
-    });
-  } catch (err) {
-    await ctx.reply(formatApiError(err, 'Трек для ID «' + flightId + '» не найден.'), {
-      reply_markup: backToMainKeyboard
-    });
-  }
-}
-
-export async function sendUsageReport(ctx, editMode = false) {
-  try {
-    const [health, usage] = await Promise.all([
-      backendClient.getHealth(),
-      backendClient.getUsage('24h')
-    ]);
-    const items = usage.data || [];
-    const usageLines = items.length
-      ? items.map((i) => '• ' + i.endpoint + ': ' + i.request_count + ' запр. (' + i.credits + ' кредитов)').join('\n')
-      : 'За последние 24 часа запросов к API не зафиксировано.';
-
-    const text = [
-      '📊 Расход кредитов и статус системы',
-      'Backend: ' + health.status + ' | Токен FR24: ' + (health.fr24Configured ? 'настроен' : 'нет'),
-      '',
-      'Использование за 24ч:',
-      usageLines
-    ].join('\n');
-
-    if (editMode) {
-      await ctx.editMessageText(text, { reply_markup: usageKeyboard });
-    } else {
-      await ctx.reply(text, { reply_markup: usageKeyboard });
-    }
-  } catch (err) {
-    if (err.description?.includes('message is not modified') || err.message?.includes('message is not modified')) {
-      return;
-    }
-    const msg = formatApiError(err, 'Статистика использования недоступна.');
-    if (editMode) {
-      await ctx.editMessageText(msg, { reply_markup: backToMainKeyboard });
-    } else {
-      await ctx.reply(msg, { reply_markup: backToMainKeyboard });
-    }
-  }
-}
-
-export async function sendUserCabinet(ctx, editMode = false) {
-  const userId = ctx.from?.id;
-  if (!userId) {
-    return ctx.reply('Не удалось определить ваш Telegram ID.', { reply_markup: backToMainKeyboard });
+  if (action.startsWith('sort:')) {
+    ctx.session.sortBy = action.split(':')[1];
+    ctx.session.page = 1;
+  } else if (action === 'toggle:official') {
+    ctx.session.onlyOfficial = !ctx.session.onlyOfficial;
+    ctx.session.page = 1;
+  } else if (action.startsWith('page:')) {
+    ctx.session.page = Number(action.split(':')[1]) || 1;
   }
 
   try {
-    const profile = await backendClient.getUserProfile(userId);
-    const favs = profile.favorites || [];
-    const reqs = profile.pilgrimRequests || [];
+    const data = await searchProducts(ctx.from.id, {
+      query: ctx.session.query,
+      sortBy: ctx.session.sortBy,
+      onlyOfficial: ctx.session.onlyOfficial,
+      page: ctx.session.page,
+      pageSize: 4,
+    });
 
-    const favText = favs.length
-      ? '⭐ Избранное (' + favs.length + '/15):\nНажмите на код для быстрой проверки или 🗑 для удаления.'
-      : '⭐ Избранное пока пусто.\nДобавляйте рейсы и аэропорты кнопкой «⭐ В избранное» под карточками поиска!';
+    const text = formatProductList(data, ctx.session);
+    const keyboard = buildSearchKeyboard({
+      page: data.page,
+      totalPages: data.totalPages,
+      sortBy: ctx.session.sortBy,
+      onlyOfficial: ctx.session.onlyOfficial,
+    });
 
-    const reqLines = reqs.length
-      ? reqs
-          .map((r) => {
-            const dates =
-              r.trip_type === 'round_trip'
-                ? r.date_depart + ' ⇄ ' + (r.date_return || '—')
-                : r.date_depart;
-            return '• ' + r.origin + ' ➔ ' + r.destination + ' (' + dates + ', ' + r.passengers + ' пасс.)';
-          })
-          .join('\n')
-      : '• Заявок пока нет';
-
-    const text = [
-      '👤 Мой кабинет',
-      '',
-      favText,
-      '',
-      '🧭 Мои последние заявки Pilgrim:',
-      reqLines
-    ].join('\n');
-
-    const kb = buildCabinetKeyboard(favs);
-    if (editMode) {
-      await ctx.editMessageText(text, { reply_markup: kb });
-    } else {
-      await ctx.reply(text, { reply_markup: kb });
-    }
+    await ctx.editMessageText(text, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
+    });
+    await ctx.answerCallbackQuery();
   } catch (err) {
-if (err.description?.includes('message is not modified') || err.message?.includes('message is not modified')) {
-return;
-}
-const msg = formatApiError(err, 'Не удалось загрузить профиль.');
-if (editMode) {
-await ctx.editMessageText(msg, { reply_markup: backToMainKeyboard });
-} else {
-await ctx.reply(msg, { reply_markup: backToMainKeyboard });
-}
-}
-}
-export async function sendAdminStats(ctx) {
-try {
-const stats = await backendClient.getTicketStats();
-const clicksLines = stats.partnerClicks.length
-? stats.partnerClicks.map((c) => '• ' + c.provider.toUpperCase() + ': ' + c.count + ' перех.').join('\n')
-: '• Переходов пока не было';
-const requestsLines = stats.recentPilgrimRequests.length
-? stats.recentPilgrimRequests
-.map((r) => {
-const user = r.telegram_username ? '@' + r.telegram_username : 'без ника';
-const dates =
-r.trip_type === 'round_trip'
-? r.date_depart + ' ⇄ ' + (r.date_return || '—')
-: r.date_depart + ' (в 1 сторону)';
-return '#' + r.id + ' | ' + r.origin + ' ➔ ' + r.destination + ' | ' + dates + ' | ' + r.passengers + ' пасс. (' + user + ')';
-})
-.join('\n')
-: '• Заявок пока нет';
-const message = [
-'📈 Статистика бота (Admin)',
-'',
-'🔗 Клики по партнёрам:',
-clicksLines,
-'',
-'🧭 Заявки Pilgrim (всего: ' + stats.pilgrimTotalCount + '):',
-requestsLines
-].join('\n');
-await ctx.reply(message, { reply_markup: backToMainKeyboard });
-} catch (err) {
-await ctx.reply(formatApiError(err, 'Не удалось загрузить статистику.'), {
-reply_markup: backToMainKeyboard
-});
-}
+    await ctx.answerCallbackQuery({ text: err.message, show_alert: true });
+  }
 }

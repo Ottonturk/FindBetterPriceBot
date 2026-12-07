@@ -1,61 +1,51 @@
-import { pool } from '../db/postgres.js';
-import { config } from '../config/env.js';
+import { pool } from '../db/pool.js';
 
-const minuteWindows = new Map();
+const minuteBuckets = new Map();
+const ADMIN_IDS = new Set(
+  (process.env.ADMIN_TELEGRAM_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+);
 
-export async function flightsRateLimiter(req, res, next) {
-  const rawUserId = req.header('X-Telegram-User-Id');
-  if (!rawUserId) {
+export async function rateLimiter(req, res, next) {
+  const userId = req.header('X-Telegram-User-Id');
+  if (!userId) {
+    return res.status(400).json({ error: 'Missing X-Telegram-User-Id header' });
+  }
+
+  if (ADMIN_IDS.has(String(userId))) {
     return next();
   }
 
-  const userId = Number(rawUserId);
-  if (!Number.isFinite(userId) || userId <= 0) {
-    return next();
-  }
-
-  // Администраторы освобождены от лимитов
-  if (config.adminIds.includes(userId)) {
-    return next();
-  }
-
-  // 1. Защита от флуда: не более N запросов в минуту
   const now = Date.now();
-  const windowStart = now - 60 * 1000;
-  const timestamps = (minuteWindows.get(userId) || []).filter((ts) => ts > windowStart);
-
-  if (timestamps.length >= config.rateLimit.perMinute) {
-    return res.status(429).json({
-      error: 'Too many requests',
-      details: 'Слишком частые запросы (лимит: ' + config.rateLimit.perMinute + ' в минуту). Подождите немного.'
-    });
+  const entry = minuteBuckets.get(userId) || { count: 0, resetAt: now + 60_000 };
+  if (now > entry.resetAt) {
+    entry.count = 0;
+    entry.resetAt = now + 60_000;
   }
-  timestamps.push(now);
-  minuteWindows.set(userId, timestamps);
+  entry.count += 1;
+  minuteBuckets.set(userId, entry);
 
-  // 2. Дневная квота в PostgreSQL (если БД подключена)
-  if (pool) {
-    try {
-      const result = await pool.query(
-        `INSERT INTO user_daily_usage (telegram_id, usage_date, requests_count)
-         VALUES ($1, CURRENT_DATE, 1)
-         ON CONFLICT (telegram_id, usage_date)
-         DO UPDATE SET requests_count = user_daily_usage.requests_count + 1
-         RETURNING requests_count`,
-        [userId]
-      );
+  if (entry.count > 15) {
+    return res.status(429).json({ error: 'Слишком много запросов. Подождите минуту.' });
+  }
 
-      const count = result.rows.at(0)?.requests_count || 1;
-      if (count > config.rateLimit.perDay) {
-        return res.status(429).json({
-          error: 'Daily quota exceeded',
-          details: 'Вы исчерпали дневной лимит запросов (' + config.rateLimit.perDay + ' в сутки). Попробуйте снова завтра!'
-        });
-      }
-    } catch (err) {
-      console.error('Rate limiter DB error:', err.message);
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO user_daily_usage (telegram_id, usage_date, requests_count)
+       VALUES ($1, CURRENT_DATE, 1)
+       ON CONFLICT (telegram_id, usage_date)
+       DO UPDATE SET requests_count = user_daily_usage.requests_count + 1
+       RETURNING requests_count`,
+      [userId]
+    );
+    if (rows[0].requests_count > 40) {
+      return res.status(429).json({ error: 'Дневной лимит поиска исчерпан (40/день).' });
     }
+  } catch (err) {
+    console.error('RateLimiter DB error:', err.message);
   }
 
-  return next();
+  next();
 }
