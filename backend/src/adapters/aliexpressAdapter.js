@@ -13,7 +13,9 @@ function signRequest(params, appSecret) {
 }
 
 function getMockProducts(query) {
-  const searchUrl = 'https://aliexpress.ru' + encodeURIComponent(query);
+  const url = new URL('https://aliexpress.ru');
+  url.searchParams.set('SearchText', query);
+  const searchUrl = url.toString();
   return [
     {
       externalId: 'ali_1005001',
@@ -26,7 +28,7 @@ function getMockProducts(query) {
       isOfficialStore: true,
       createdAt: new Date(Date.now() - 5 * 86400_000).toISOString(),
       imageUrl: 'https://unsplash.com',
-      affiliateUrl: `https://aliexpress.ru{encodeURIComponent(query)}`,
+      affiliateUrl: searchUrl,
     },
     {
       externalId: 'ali_1005002',
@@ -39,7 +41,7 @@ function getMockProducts(query) {
       isOfficialStore: false,
       createdAt: new Date(Date.now() - 40 * 86400_000).toISOString(),
       imageUrl: 'https://unsplash.com',
-      affiliateUrl: `https://aliexpress.ru{encodeURIComponent(query)}`,
+      affiliateUrl: searchUrl,
     },
     {
       externalId: 'ali_1005003',
@@ -52,7 +54,7 @@ function getMockProducts(query) {
       isOfficialStore: true,
       createdAt: new Date(Date.now() - 1 * 86400_000).toISOString(),
       imageUrl: 'https://unsplash.com',
-      affiliateUrl: `https://aliexpress.ru{encodeURIComponent(query)}`,
+      affiliateUrl: searchUrl,
     },
     {
       externalId: 'ali_1005004',
@@ -65,7 +67,7 @@ function getMockProducts(query) {
       isOfficialStore: false,
       createdAt: new Date(Date.now() - 90 * 86400_000).toISOString(),
       imageUrl: 'https://unsplash.com',
-      affiliateUrl: `https://aliexpress.ru{encodeURIComponent(query)}`,
+      affiliateUrl: searchUrl,
     },
   ];
 }
