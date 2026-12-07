@@ -1,5 +1,5 @@
 {
-  "name": "service-telegram-bot",
+  "name": "fbp-telegram-bot",
   "version": "1.0.0",
   "type": "module",
   "scripts": {
