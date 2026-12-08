@@ -15,6 +15,7 @@ if (!token || token === 'your_token_here') {
         query: '',
         region: 'RU',
         regionInitialized: false,
+        marketplaces: ['aliexpress_ru', 'yandex', 'ozon'],
         page: 1,
         sortBy: 'smart_score',
         onlyOfficial: false,

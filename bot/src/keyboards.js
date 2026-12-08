@@ -8,6 +8,12 @@ const SORT_OPTIONS = [
   { key: 'newest', label: '🆕 Новинки' },
 ];
 
+const RU_MARKETS = [
+  { key: 'aliexpress_ru', label: 'AliExpress' },
+  { key: 'yandex', label: 'Я.Маркет' },
+  { key: 'ozon', label: 'Ozon' },
+];
+
 export function buildHomeKeyboard(region = 'RU') {
   const regionLabel = region === 'GLOBAL' ? '🌍 Регион: 🌐 Global' : '🌍 Регион: 🇷🇺 РФ / СНГ';
   return new InlineKeyboard()
@@ -17,7 +23,14 @@ export function buildHomeKeyboard(region = 'RU') {
     .text('⌨️ Пример: Клавиатура', 'quick:механическая клавиатура');
 }
 
-export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial, region }) {
+export function buildSearchKeyboard({
+  page,
+  totalPages,
+  sortBy,
+  onlyOfficial,
+  region,
+  marketplaces = ['aliexpress_ru', 'yandex', 'ozon'],
+}) {
   const kb = new InlineKeyboard();
 
   // 1-й и 2-й ряды: режимы ранжирования
@@ -28,12 +41,21 @@ export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial, re
   });
   kb.row();
 
-  // 3-й ряд: официальные магазины + переключение региона
+  // 3-й ряд: фильтр по маркетплейсам (только для региона RU)
+  if (region !== 'GLOBAL') {
+    RU_MARKETS.forEach((m) => {
+      const enabled = marketplaces.includes(m.key);
+      kb.text(`${enabled ? '✅' : '⬜'} ${m.label}`, `mkt:${m.key}`);
+    });
+    kb.row();
+  }
+
+  // 4-й ряд: официальные магазины + переключение региона
   const officialText = onlyOfficial ? '🏢 Официальные: ВКЛ ✅' : '🏢 Официальные: ВЫКЛ';
   const regionText = region === 'GLOBAL' ? '🌐 Global' : '🇷🇺 РФ';
   kb.text(officialText, 'toggle:official').text(`🌍 ${regionText}`, 'toggle:region').row();
 
-  // 4-й ряд: пагинация
+  // 5-й ряд: пагинация
   if (totalPages > 1) {
     if (page > 1) {
       kb.text('⬅️ Назад', `page:${page - 1}`);
@@ -45,7 +67,7 @@ export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial, re
     kb.row();
   }
 
-  // 5-й ряд: возврат в Главное меню поиска
+  // 6-й ряд: возврат в Главное меню поиска
   kb.text('🏠 Главная', 'go:home');
 
   return kb;
