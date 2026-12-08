@@ -13,10 +13,13 @@ export async function initDb() {
     CREATE TABLE IF NOT EXISTS users (
       telegram_id BIGINT PRIMARY KEY,
       username VARCHAR(255),
+      region VARCHAR(10) DEFAULT 'RU',
       default_sort VARCHAR(32) DEFAULT 'smart_score',
       only_official BOOLEAN DEFAULT FALSE,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
+
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS region VARCHAR(10) DEFAULT 'RU';
 
     CREATE TABLE IF NOT EXISTS partner_clicks (
       id SERIAL PRIMARY KEY,

@@ -1,5 +1,5 @@
 import { searchProducts, getHealth, getAdminStats } from './backendClient.js';
-import { buildSearchKeyboard } from './keyboards.js';
+import { buildSearchKeyboard, buildHomeKeyboard } from './keyboards.js';
 
 const SORT_NAMES = {
   smart_score: '🔥 Оптимальный выбор',
@@ -9,6 +9,11 @@ const SORT_NAMES = {
   newest: '🆕 Новинки',
 };
 
+const MARKET_LABELS = {
+  aliexpress_ru: 'AliExpress RU',
+  aliexpress_global: 'AliExpress Global',
+};
+
 function escapeHtml(text = '') {
   return String(text)
     .replace(/&/g, '&amp;')
@@ -16,19 +21,34 @@ function escapeHtml(text = '') {
     .replace(/>/g, '&gt;');
 }
 
+function getHomeText(region, statusLine = '') {
+  const regionDesc =
+    region === 'GLOBAL'
+      ? '🌐 <b>Global</b> (международный поиск AliExpress)'
+      : '🇷🇺 <b>РФ / СНГ</b> (локальный поиск AliExpress Россия)';
+
+  return (
+    `🏠 <b>Главное меню поиска @FindBetterPrice_bot</b>\n\n` +
+    `Текущий регион: ${regionDesc}\n` +
+    `🔎 <b>Напишите название товара</b> в чат или выберите быстрый пример ниже:` +
+    statusLine
+  );
+}
+
 function formatProductList(data, sessionState) {
-  const { query, page, totalPages, totalItems, items } = data;
+  const { query, region, page, totalPages, totalItems, items } = data;
   const sortLabel = SORT_NAMES[sessionState.sortBy] || SORT_NAMES.smart_score;
+  const regionBadge = region === 'GLOBAL' ? '🌐 Global' : '🇷🇺 РФ';
 
   if (!items || items.length === 0) {
     return (
-      `🔍 По запросу <b>«${escapeHtml(query)}»</b> ничего не найдено.\n` +
-      `Попробуйте изменить запрос или отключить фильтр «Только официальные».`
+      `🔍 По запросу <b>«${escapeHtml(query)}»</b> (${regionBadge}) ничего не найдено.\n` +
+      `Попробуйте изменить запрос, переключить регион или отключить фильтр «Официальные».`
     );
   }
 
   const lines = [
-    `🛒 <b>Результаты по запросу:</b> «${escapeHtml(query)}»`,
+    `🛒 <b>Результаты:</b> «${escapeHtml(query)}» (${regionBadge})`,
     `📊 Сортировка: ${sortLabel} | Найдено: <b>${totalItems}</b>`,
     '',
   ];
@@ -37,10 +57,12 @@ function formatProductList(data, sessionState) {
     const num = (page - 1) * 4 + index + 1;
     const badge = item.isOfficialStore ? ' ✅ <i>Official</i>' : '';
     const price = Number(item.priceRub).toLocaleString('ru-RU');
+    const marketName = MARKET_LABELS[item.marketplace] || item.marketplace;
+
     lines.push(
       `<b>${num}. ${escapeHtml(item.title)}</b>\n` +
         `💵 <b>${price} ₽</b> | ⭐ ${item.rating.toFixed(1)} (${item.reviewsCount} отз.)\n` +
-        `🏪 ${escapeHtml(item.sellerName)}${badge} • [AliExpress]\n` +
+        `🏪 ${escapeHtml(item.sellerName)}${badge} • [${marketName}]\n` +
         `👉 <a href="${item.redirectUrl}">Перейти к товару</a>\n`
     );
   });
@@ -64,26 +86,70 @@ async function sendMediaPreview(ctx, items) {
     }));
     await ctx.replyWithMediaGroup(media);
   } catch (err) {
-    // Если внешняя картинка маркетплейса временно недоступна для Telegram, не ломаем выдачу списка
     console.warn('MediaGroup preview skipped:', err.message);
   }
 }
 
+async function executeNewSearch(ctx, query) {
+  ctx.session.query = query;
+  ctx.session.page = 1;
+
+  const waitMsg = await ctx.reply('🔎 Ищу лучшие предложения...');
+
+  try {
+    const data = await searchProducts(ctx.from.id, {
+      query: ctx.session.query,
+      region: ctx.session.region,
+      sortBy: ctx.session.sortBy,
+      onlyOfficial: ctx.session.onlyOfficial,
+      page: 1,
+      pageSize: 4,
+    });
+
+    await ctx.api.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
+
+    if (data.items.length > 0) {
+      await sendMediaPreview(ctx, data.items);
+    }
+
+    const text = formatProductList(data, ctx.session);
+    const keyboard = buildSearchKeyboard({
+      page: data.page,
+      totalPages: data.totalPages,
+      sortBy: ctx.session.sortBy,
+      onlyOfficial: ctx.session.onlyOfficial,
+      region: ctx.session.region,
+    });
+
+    await ctx.reply(text, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
+    });
+  } catch (err) {
+    await ctx.api.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
+    await ctx.reply(`⚠️ ${err.message}`);
+  }
+}
+
 export async function handleStart(ctx) {
+  if (!ctx.session.regionInitialized) {
+    ctx.session.region = ctx.from?.language_code === 'ru' ? 'RU' : 'GLOBAL';
+    ctx.session.regionInitialized = true;
+  }
+
   let statusLine = '';
   try {
     const health = await getHealth(ctx.from.id);
-    statusLine = `\n\n<i>Статус системы: Backend ${health.status} | БД: ${health.db ? 'OK' : 'ошибка'} | Кэш: ${health.redis ? 'OK' : 'ошибка'}</i>`;
+    statusLine = `\n\n<i>Статус: Backend ${health.status} | БД: ${health.db ? 'OK' : 'ошибка'} | Кэш: ${health.redis ? 'OK' : 'ошибка'}</i>`;
   } catch {
     statusLine = '\n\n<i>⚠️ Сервер поиска временно недоступен</i>';
   }
 
-  await ctx.reply(
-    `👋 Привет! Я <b>@FindBetterPrice_bot</b> — помогу найти лучшие цены и проверенных продавцов на маркетплейсах (сейчас подключен <b>AliExpress</b>).\n\n` +
-      `🔎 <b>Просто напишите название товара</b>, который хотите найти (например: <code>беспроводные наушники</code> или <code>механическая клавиатура</code>).` +
-      statusLine,
-    { parse_mode: 'HTML' }
-  );
+  await ctx.reply(getHomeText(ctx.session.region, statusLine), {
+    parse_mode: 'HTML',
+    reply_markup: buildHomeKeyboard(ctx.session.region),
+  });
 }
 
 export async function handleStats(ctx) {
@@ -108,44 +174,7 @@ export async function handleStats(ctx) {
 export async function handleTextSearch(ctx) {
   const query = ctx.message?.text?.trim();
   if (!query || query.startsWith('/')) return;
-
-  ctx.session.query = query;
-  ctx.session.page = 1;
-
-  const waitMsg = await ctx.reply('🔎 Ищу лучшие предложения на AliExpress...');
-
-  try {
-    const data = await searchProducts(ctx.from.id, {
-      query: ctx.session.query,
-      sortBy: ctx.session.sortBy,
-      onlyOfficial: ctx.session.onlyOfficial,
-      page: 1,
-      pageSize: 4,
-    });
-
-    await ctx.api.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
-
-    if (data.items.length > 0) {
-      await sendMediaPreview(ctx, data.items);
-    }
-
-    const text = formatProductList(data, ctx.session);
-    const keyboard = buildSearchKeyboard({
-      page: data.page,
-      totalPages: data.totalPages,
-      sortBy: ctx.session.sortBy,
-      onlyOfficial: ctx.session.onlyOfficial,
-    });
-
-    await ctx.reply(text, {
-      parse_mode: 'HTML',
-      link_preview_options: { is_disabled: true },
-      reply_markup: keyboard,
-    });
-  } catch (err) {
-    await ctx.api.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
-    await ctx.reply(`⚠️ ${err.message}`);
-  }
+  await executeNewSearch(ctx, query);
 }
 
 export async function handleCallback(ctx) {
@@ -154,9 +183,39 @@ export async function handleCallback(ctx) {
     return ctx.answerCallbackQuery();
   }
 
-  if (!ctx.session.query) {
+  // Возврат в Главное меню
+  if (action === 'go:home') {
+    ctx.session.query = '';
+    ctx.session.page = 1;
+    await ctx.editMessageText(getHomeText(ctx.session.region), {
+      parse_mode: 'HTML',
+      reply_markup: buildHomeKeyboard(ctx.session.region),
+    });
+    return ctx.answerCallbackQuery('Главное меню');
+  }
+
+  // Быстрый пример поиска из Главного меню
+  if (action.startsWith('quick:')) {
+    const sampleQuery = action.split(':')[1];
+    await ctx.answerCallbackQuery();
+    return executeNewSearch(ctx, sampleQuery);
+  }
+
+  // Переключение региона (в Главном меню или на странице выдачи)
+  if (action === 'toggle:region') {
+    ctx.session.region = ctx.session.region === 'GLOBAL' ? 'RU' : 'GLOBAL';
+    ctx.session.page = 1;
+
+    if (!ctx.session.query) {
+      await ctx.editMessageText(getHomeText(ctx.session.region), {
+        parse_mode: 'HTML',
+        reply_markup: buildHomeKeyboard(ctx.session.region),
+      });
+      return ctx.answerCallbackQuery(`Регион: ${ctx.session.region}`);
+    }
+  } else if (!ctx.session.query) {
     return ctx.answerCallbackQuery({
-      text: 'Сессия устарела. Введите название товара заново.',
+      text: 'Сессия устарела. Нажмите «Главная» или введите название товара.',
       show_alert: true,
     });
   }
@@ -174,6 +233,7 @@ export async function handleCallback(ctx) {
   try {
     const data = await searchProducts(ctx.from.id, {
       query: ctx.session.query,
+      region: ctx.session.region,
       sortBy: ctx.session.sortBy,
       onlyOfficial: ctx.session.onlyOfficial,
       page: ctx.session.page,
@@ -186,6 +246,7 @@ export async function handleCallback(ctx) {
       totalPages: data.totalPages,
       sortBy: ctx.session.sortBy,
       onlyOfficial: ctx.session.onlyOfficial,
+      region: ctx.session.region,
     });
 
     await ctx.editMessageText(text, {

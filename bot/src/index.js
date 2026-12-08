@@ -13,6 +13,8 @@ if (!token || token === 'your_token_here') {
     session({
       initial: () => ({
         query: '',
+        region: 'RU',
+        regionInitialized: false,
         page: 1,
         sortBy: 'smart_score',
         onlyOfficial: false,

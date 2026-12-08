@@ -8,7 +8,16 @@ const SORT_OPTIONS = [
   { key: 'newest', label: '🆕 Новинки' },
 ];
 
-export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial }) {
+export function buildHomeKeyboard(region = 'RU') {
+  const regionLabel = region === 'GLOBAL' ? '🌍 Регион: 🌐 Global' : '🌍 Регион: 🇷🇺 РФ / СНГ';
+  return new InlineKeyboard()
+    .text(regionLabel, 'toggle:region')
+    .row()
+    .text('🔥 Пример: Наушники', 'quick:беспроводные наушники')
+    .text('⌨️ Пример: Клавиатура', 'quick:механическая клавиатура');
+}
+
+export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial, region }) {
   const kb = new InlineKeyboard();
 
   // 1-й и 2-й ряды: режимы ранжирования
@@ -19,11 +28,10 @@ export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial }) 
   });
   kb.row();
 
-  // 3-й ряд: фильтр официального магазина / бренда
-  const officialText = onlyOfficial
-    ? '🏢 Только официальные: ВКЛ ✅'
-    : '🏢 Только официальные: ВЫКЛ';
-  kb.text(officialText, 'toggle:official').row();
+  // 3-й ряд: официальные магазины + переключение региона
+  const officialText = onlyOfficial ? '🏢 Официальные: ВКЛ ✅' : '🏢 Официальные: ВЫКЛ';
+  const regionText = region === 'GLOBAL' ? '🌐 Global' : '🇷🇺 РФ';
+  kb.text(officialText, 'toggle:official').text(`🌍 ${regionText}`, 'toggle:region').row();
 
   // 4-й ряд: пагинация
   if (totalPages > 1) {
@@ -34,7 +42,11 @@ export function buildSearchKeyboard({ page, totalPages, sortBy, onlyOfficial }) 
     if (page < totalPages) {
       kb.text('Вперед ➡️', `page:${page + 1}`);
     }
+    kb.row();
   }
+
+  // 5-й ряд: возврат в Главное меню поиска
+  kb.text('🏠 Главная', 'go:home');
 
   return kb;
 }
