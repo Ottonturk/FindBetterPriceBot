@@ -2,7 +2,8 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { redis } from '../db/redis.js';
 import { pool } from '../db/pool.js';
-import { searchAliExpress } from '../adapters/aliexpressAdapter.js';
+import { searchAliExpressRu } from '../adapters/aliexpressRuAdapter.js';
+import { searchAliExpressGlobal } from '../adapters/aliexpressGlobalAdapter.js';
 import { rankProducts } from '../services/rankingService.js';
 import { rateLimiter } from '../middleware/rateLimiter.js';
 
@@ -10,20 +11,30 @@ const router = Router();
 
 router.post('/', rateLimiter, async (req, res) => {
   const userId = req.header('X-Telegram-User-Id');
-  const { query, sortBy = 'smart_score', onlyOfficial = false, page = 1, pageSize = 4 } = req.body;
+  const {
+    query,
+    region = 'RU',
+    sortBy = 'smart_score',
+    onlyOfficial = false,
+    page = 1,
+    pageSize = 4,
+  } = req.body;
 
   if (!query || String(query).trim().length < 2) {
     return res.status(400).json({ error: 'Введите название товара (минимум 2 символа).' });
   }
 
+  const safeRegion = region === 'GLOBAL' ? 'GLOBAL' : 'RU';
   const cleanQuery = String(query).trim().toLowerCase();
-  const cacheKey = `search:v1:${cleanQuery}`;
+  const cacheKey = `search:v2:${safeRegion}:${cleanQuery}`;
 
   if (pool) {
     pool
-      .query(`INSERT INTO users (telegram_id) VALUES ($1) ON CONFLICT (telegram_id) DO NOTHING`, [
-        userId,
-      ])
+      .query(
+        `INSERT INTO users (telegram_id, region) VALUES ($1, $2)
+         ON CONFLICT (telegram_id) DO UPDATE SET region = EXCLUDED.region`,
+        [userId, safeRegion]
+      )
       .catch(() => {});
   }
 
@@ -33,7 +44,11 @@ router.post('/', rateLimiter, async (req, res) => {
     if (cached) {
       rawProducts = JSON.parse(cached);
     } else {
-      rawProducts = await searchAliExpress(cleanQuery, 20);
+      rawProducts =
+        safeRegion === 'GLOBAL'
+          ? await searchAliExpressGlobal(cleanQuery, 20)
+          : await searchAliExpressRu(cleanQuery, 20);
+
       if (rawProducts.length > 0) {
         await redis.setEx(cacheKey, 900, JSON.stringify(rawProducts));
       }
@@ -71,6 +86,7 @@ router.post('/', rateLimiter, async (req, res) => {
 
     res.json({
       query: cleanQuery,
+      region: safeRegion,
       page: safePage,
       totalPages,
       totalItems: total,
