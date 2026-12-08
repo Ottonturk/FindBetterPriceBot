@@ -2,8 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { redis } from '../db/redis.js';
 import { pool } from '../db/pool.js';
-import { searchAliExpressRu } from '../adapters/aliexpressRuAdapter.js';
-import { searchAliExpressGlobal } from '../adapters/aliexpressGlobalAdapter.js';
+import { aggregateSearch } from '../services/searchAggregator.js';
 import { rankProducts } from '../services/rankingService.js';
 import { rateLimiter } from '../middleware/rateLimiter.js';
 
@@ -14,6 +13,7 @@ router.post('/', rateLimiter, async (req, res) => {
   const {
     query,
     region = 'RU',
+    marketplaces = ['aliexpress_ru', 'yandex', 'ozon'],
     sortBy = 'smart_score',
     onlyOfficial = false,
     page = 1,
@@ -26,7 +26,6 @@ router.post('/', rateLimiter, async (req, res) => {
 
   const safeRegion = region === 'GLOBAL' ? 'GLOBAL' : 'RU';
   const cleanQuery = String(query).trim().toLowerCase();
-  const cacheKey = `search:v2:${safeRegion}:${cleanQuery}`;
 
   if (pool) {
     pool
@@ -39,20 +38,11 @@ router.post('/', rateLimiter, async (req, res) => {
   }
 
   try {
-    let rawProducts = null;
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      rawProducts = JSON.parse(cached);
-    } else {
-      rawProducts =
-        safeRegion === 'GLOBAL'
-          ? await searchAliExpressGlobal(cleanQuery, 20)
-          : await searchAliExpressRu(cleanQuery, 20);
-
-      if (rawProducts.length > 0) {
-        await redis.setEx(cacheKey, 900, JSON.stringify(rawProducts));
-      }
-    }
+    const rawProducts = await aggregateSearch({
+      query: cleanQuery,
+      region: safeRegion,
+      marketplaces,
+    });
 
     const ranked = rankProducts(rawProducts, { sortBy, onlyOfficial });
     const total = ranked.length;

@@ -12,6 +12,8 @@ const SORT_NAMES = {
 const MARKET_LABELS = {
   aliexpress_ru: 'AliExpress RU',
   aliexpress_global: 'AliExpress Global',
+  yandex: 'Яндекс Маркет',
+  ozon: 'Ozon',
 };
 
 function escapeHtml(text = '') {
@@ -25,7 +27,7 @@ function getHomeText(region, statusLine = '') {
   const regionDesc =
     region === 'GLOBAL'
       ? '🌐 <b>Global</b> (международный поиск AliExpress)'
-      : '🇷🇺 <b>РФ / СНГ</b> (локальный поиск AliExpress Россия)';
+      : '🇷🇺 <b>РФ / СНГ</b> (AliExpress RU + Яндекс Маркет + Ozon)';
 
   return (
     `🏠 <b>Главное меню поиска @FindBetterPrice_bot</b>\n\n` +
@@ -43,7 +45,7 @@ function formatProductList(data, sessionState) {
   if (!items || items.length === 0) {
     return (
       `🔍 По запросу <b>«${escapeHtml(query)}»</b> (${regionBadge}) ничего не найдено.\n` +
-      `Попробуйте изменить запрос, переключить регион или отключить фильтр «Официальные».`
+      `Попробуйте включить больше площадок, изменить запрос или отключить фильтр «Официальные».`
     );
   }
 
@@ -62,7 +64,7 @@ function formatProductList(data, sessionState) {
     lines.push(
       `<b>${num}. ${escapeHtml(item.title)}</b>\n` +
         `💵 <b>${price} ₽</b> | ⭐ ${item.rating.toFixed(1)} (${item.reviewsCount} отз.)\n` +
-        `🏪 ${escapeHtml(item.sellerName)}${badge} • [${marketName}]\n` +
+        `🏪 ${escapeHtml(item.sellerName)}${badge} • [<b>${marketName}</b>]\n` +
         `👉 <a href="${item.redirectUrl}">Перейти к товару</a>\n`
     );
   });
@@ -94,12 +96,13 @@ async function executeNewSearch(ctx, query) {
   ctx.session.query = query;
   ctx.session.page = 1;
 
-  const waitMsg = await ctx.reply('🔎 Ищу лучшие предложения...');
+  const waitMsg = await ctx.reply('🔎 Сравниваю цены на маркетплейсах...');
 
   try {
     const data = await searchProducts(ctx.from.id, {
       query: ctx.session.query,
       region: ctx.session.region,
+      marketplaces: ctx.session.marketplaces,
       sortBy: ctx.session.sortBy,
       onlyOfficial: ctx.session.onlyOfficial,
       page: 1,
@@ -119,6 +122,7 @@ async function executeNewSearch(ctx, query) {
       sortBy: ctx.session.sortBy,
       onlyOfficial: ctx.session.onlyOfficial,
       region: ctx.session.region,
+      marketplaces: ctx.session.marketplaces,
     });
 
     await ctx.reply(text, {
@@ -157,7 +161,9 @@ export async function handleStats(ctx) {
     const stats = await getAdminStats(ctx.from.id);
     const clicksText =
       stats.clicksByMarketplace.length > 0
-        ? stats.clicksByMarketplace.map((c) => `• ${c.marketplace}: <b>${c.clicks}</b>`).join('\n')
+        ? stats.clicksByMarketplace
+            .map((c) => `• ${MARKET_LABELS[c.marketplace] || c.marketplace}: <b>${c.clicks}</b>`)
+            .join('\n')
         : '• Пока нет переходов';
 
     await ctx.reply(
@@ -183,7 +189,6 @@ export async function handleCallback(ctx) {
     return ctx.answerCallbackQuery();
   }
 
-  // Возврат в Главное меню
   if (action === 'go:home') {
     ctx.session.query = '';
     ctx.session.page = 1;
@@ -194,14 +199,12 @@ export async function handleCallback(ctx) {
     return ctx.answerCallbackQuery('Главное меню');
   }
 
-  // Быстрый пример поиска из Главного меню
   if (action.startsWith('quick:')) {
     const sampleQuery = action.split(':')[1];
     await ctx.answerCallbackQuery();
     return executeNewSearch(ctx, sampleQuery);
   }
 
-  // Переключение региона (в Главном меню или на странице выдачи)
   if (action === 'toggle:region') {
     ctx.session.region = ctx.session.region === 'GLOBAL' ? 'RU' : 'GLOBAL';
     ctx.session.page = 1;
@@ -226,6 +229,21 @@ export async function handleCallback(ctx) {
   } else if (action === 'toggle:official') {
     ctx.session.onlyOfficial = !ctx.session.onlyOfficial;
     ctx.session.page = 1;
+  } else if (action.startsWith('mkt:')) {
+    const targetMkt = action.split(':')[1];
+    const current = ctx.session.marketplaces || ['aliexpress_ru', 'yandex', 'ozon'];
+    if (current.includes(targetMkt)) {
+      if (current.length === 1) {
+        return ctx.answerCallbackQuery({
+          text: 'Должен быть выбран хотя бы один маркетплейс!',
+          show_alert: true,
+        });
+      }
+      ctx.session.marketplaces = current.filter((m) => m !== targetMkt);
+    } else {
+      ctx.session.marketplaces = [...current, targetMkt];
+    }
+    ctx.session.page = 1;
   } else if (action.startsWith('page:')) {
     ctx.session.page = Number(action.split(':')[1]) || 1;
   }
@@ -234,6 +252,7 @@ export async function handleCallback(ctx) {
     const data = await searchProducts(ctx.from.id, {
       query: ctx.session.query,
       region: ctx.session.region,
+      marketplaces: ctx.session.marketplaces,
       sortBy: ctx.session.sortBy,
       onlyOfficial: ctx.session.onlyOfficial,
       page: ctx.session.page,
@@ -247,6 +266,7 @@ export async function handleCallback(ctx) {
       sortBy: ctx.session.sortBy,
       onlyOfficial: ctx.session.onlyOfficial,
       region: ctx.session.region,
+      marketplaces: ctx.session.marketplaces,
     });
 
     await ctx.editMessageText(text, {
